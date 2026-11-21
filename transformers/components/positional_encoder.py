@@ -10,9 +10,7 @@ class PositionalEncoder:
         sequence_length, hidden_size = embeddings.shape
         positions = np.arange(sequence_length)[:, np.newaxis]
         dimensions = np.arange(hidden_size)[np.newaxis, :]
-        angle_rates = 1 / np.power(
-            10000, (2 * (dimensions // 2)) / hidden_size
-        )
+        angle_rates = 1 / np.power(10000, (2 * (dimensions // 2)) / hidden_size)
         angles = positions * angle_rates
 
         positional_encoding = np.empty_like(embeddings)

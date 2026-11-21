@@ -1,9 +1,11 @@
 import unicodedata
 from collections import defaultdict
+from rich.progress import track, Progress
+from itertools import pairwise
+from warnings import deprecated
 
 import regex as re
 
-SPECIAL_SPACE_CHAR = "\u0120"
 # NOTE
 # use gpt-2 regex pattern to address (mostly) leading whitespace issue
 GPT2_PATTERN = re.compile(
@@ -23,12 +25,7 @@ class Bpe:
     # I'll consider removing this languages param
     # bpe should only be responsible for tokenization, not handling the corpus
 
-    def __init__(
-        self, languages: tuple[str, str] = ("en", "pt"), max_tokens: int = 50257
-    ):
-        self.languages = languages
-        self.original = languages[0]
-        self.translated = languages[1]
+    def __init__(self, max_tokens: int = 50257):
         self.max_tokens = max_tokens
         self.vocabulary, self.encoding_lookup = self.bytes_to_unicode()
         self.words: dict[str, int] = defaultdict(int)
@@ -55,6 +52,9 @@ class Bpe:
         cs = [chr(n) for n in cs]
         return dict(zip(bs, cs)), dict(zip(cs, bs))
 
+    @deprecated(
+        "Using it could result in mistakes during decoding, specially for special chars."
+    )
     def normalization(self, text: str) -> str:
         # NOTE
         # use NFC instead of NFD to preserve accentuated words
@@ -62,11 +62,6 @@ class Bpe:
         # NFC maintains canonical equivalence (e.g both é and e + accent produce the same unicode code);
         # Does not alter compatibility chars (e.g ligatures);
         # ASCII and Latin-1 safe.
-
-        # TODO
-        # I'm considering not using this normalization, it could screw up
-        # some decoding
-
         unicode_normalized_seq = unicodedata.normalize("NFC", text)
         cleaned_unicode = re.sub(r"[\u0300-\u036f]", "", unicode_normalized_seq)
         return cleaned_unicode
@@ -91,17 +86,17 @@ class Bpe:
             self.splits = dict(zip(words, tokenized_words))
 
     def count_pairs(self):
-        # TODO
-        # optimize for larger corpus
         adj_pairs = defaultdict(int)
+        words = self.words
         for word, tokens in self.splits.items():
-            for i in range(len(tokens) - 1):
-                adj_pairs[(tokens[i], tokens[i + 1])] += self.words[word]
+            if len(tokens) < 2:
+                continue
+            freq = words[word]
+            for pair in pairwise(tokens):
+                adj_pairs[pair] += freq
         return adj_pairs
 
     def merge_pair(self, pair: tuple[str, str]):
-        # TODO
-        # optimize for larger corpus
         merged = pair[0] + pair[1]
         for word, tokens in self.splits.items():
             new_split = []
@@ -116,30 +111,31 @@ class Bpe:
             self.splits[word] = new_split
 
     def learn_merges(self):
-        while len(self.vocabulary) < self.max_tokens:
-            adj_pairs = self.count_pairs()
-            if not adj_pairs:
-                break
+        with Progress() as progress:
+            task = progress.add_task("Learning merges", total=self.max_tokens)
+            while len(self.vocabulary) < self.max_tokens:
+                adj_pairs = self.count_pairs()
+                if not adj_pairs:
+                    break
 
-            most_freq_pair = max(adj_pairs, key=lambda p: (adj_pairs[p], p))
-            merge_rank = len(self.merges) + 1
-            self.merges[most_freq_pair] = merge_rank
-            self.vocabulary[256 + (merge_rank - 1)] = "".join(most_freq_pair)
+                most_freq_pair = max(adj_pairs, key=lambda p: (adj_pairs[p], p))
+                merge_rank = len(self.merges) + 1
+                self.merges[most_freq_pair] = merge_rank
+                self.vocabulary[256 + (merge_rank - 1)] = "".join(most_freq_pair)
 
-            self.merge_pair(most_freq_pair)
+                self.merge_pair(most_freq_pair)
+                progress.update(task, advance=1)
 
     def train(self, corpus: list[str]):
-        for text in corpus:
-            normalized_text = self.normalization(text)
-            pre_tokenized_text = self.pre_tokenization(normalized_text)
+        for text in track(corpus, description="Pre-tokenization"):
+            pre_tokenized_text = self.pre_tokenization(text)
             self.compute_frequencies(pre_tokenized_text)
 
         self.build_splits()
         self.learn_merges()
 
     def encode(self, text: str) -> list[int]:
-        normalized_text = self.normalization(text)
-        pre_tokenized_text = self.pre_tokenization(normalized_text)
+        pre_tokenized_text = self.pre_tokenization(text)
         tokenized_text = self.tokenize(pre_tokenized_text)
         return [self.encoding_lookup[c] for word in tokenized_text for c in word]
 
